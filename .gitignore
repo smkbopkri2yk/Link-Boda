@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+node_modules/
+Link-Boda-2.0-Preview.html
+Link-Boda-2.0-Source.zip
+*.local.json
+private/
+backups/
+LinkBoda-Cadangan-*.json

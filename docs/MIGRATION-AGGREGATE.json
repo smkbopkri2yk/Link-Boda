@@ -1,0 +1,31 @@
+{
+  "inputCount": 127,
+  "distinctInputCount": 127,
+  "mappedCount": 127,
+  "driveCount": 123,
+  "shortcutCount": 4,
+  "reviewCount": 0,
+  "albumCount": 116,
+  "folderCount": 123,
+  "publishedFolderCount": 121,
+  "draftAlbums": 2,
+  "missingDateCount": 47,
+  "missingOrderCount": 2,
+  "ambiguousCount": 115,
+  "ambiguityReasons": {
+    "tanggal_tidak_tersedia": 47,
+    "kategori_perlu_ditinjau": 114,
+    "urutan_lama_tidak_tersedia": 2
+  },
+  "duplicateInputIds": 0,
+  "duplicateUrlGroups": 0,
+  "invalidInputs": 0,
+  "allIdsAccounted": true,
+  "profileAvailable": true,
+  "socialAvailable": false,
+  "analyticsAvailable": true,
+  "analyticsPreservedExactly": true,
+  "linkClickKeys": 135,
+  "readOnly": true,
+  "productionWrites": 0
+}
