@@ -32,16 +32,50 @@ function seed(){
  return {albums,short:quickData.map((q,i)=>({...q,id:'q'+i})),history:[],school:schoolTitle,heading:'Album kegiatan',analytics:null,review:[],source:'sample'};
 }
 const store=window.LinkBodaStorage;
-let state=seed(),committed=structuredClone(state),localError='',busy=false,readOnly=false,migrationReport=null;
+const canonicalGallery='https://smkbopkri2yk.github.io/Link-Boda/';
+const routeParams=new URLSearchParams(location.search);
+const explicitPreview=routeParams.get('preview')==='1';
+const hostedGallery=location.hostname.toLowerCase()==='smkbopkri2yk.github.io'&&/^\/Link-Boda(?:\/|$)/i.test(location.pathname);
+const liveMode=location.protocol!=='file:'&&!explicitPreview&&(hostedGallery||routeParams.get('live')==='1');
+const emptyState=()=>({albums:[],short:[],history:[],school:schoolTitle,heading:'Album kegiatan',analytics:null,review:[],source:'live-unavailable'});
+let liveState=null,liveReport=null,liveError='',livePending=false,sandboxActive=false,liveSeq=0;
+let state=liveMode?emptyState():seed(),committed=structuredClone(state),localError='',busy=false,readOnly=liveMode,migrationReport=null;
+
 function loadLocal(){
  try{state=store.loadLocal(seed());committed=structuredClone(state);localError='';readOnly=false;return true}
  catch(e){state={...seed(),albums:[],short:[]};committed=structuredClone(state);localError='Gagal memuat salinan lokal. Coba lagi atau pulihkan cadangan melalui Admin.';return false}
 }
-loadLocal();
+if(!liveMode)loadLocal();
 const latest=a=>a.folders.map(f=>f.d).filter(dateOK).sort().at(-1)||'';
 const byNewest=(a,b)=>latest(b).localeCompare(latest(a))||a.title.localeCompare(b.title,'id');
 const validFolders=a=>a.folders.filter(f=>urlOK(f.link,true));
-const sourceLabel=()=>readOnly?'Firestore · baca saja':state.legacy?'Salinan data lama':'Contoh lokal';
+const sourceLabel=()=>liveMode?(sandboxActive?'Sandbox lokal · bukan publik':'Firestore · baca saja'):(readOnly?'Firestore · baca saja':state.legacy?'Salinan data lama':'Contoh lokal');
+function syncLiveState(){
+ sandboxActive=false;readOnly=true;state=liveState?structuredClone(liveState):emptyState();committed=structuredClone(state);migrationReport=liveReport;localError=liveError;busy=livePending;
+}
+function refreshView(){
+ syncGallery();render();
+ if(entered&&!$('studio').hidden)draw();
+}
+async function loadLive(){
+ if(!liveMode)return false;const seq=++liveSeq;
+ livePending=true;liveError='';
+ if(!sandboxActive){syncLiveState();refreshView()}
+ try{
+  const result=await store.readFirestore();if(seq!==liveSeq)return false;
+  liveState=store.validateSnapshot(result.state);liveReport=result.report||liveState.report||null;
+  const partial=Array.isArray(liveReport?.sourceReadErrors)&&liveReport.sourceReadErrors.length;
+  liveError=partial?'Galeri dimuat, tetapi sebagian profil atau statistik tidak dapat dibaca. Coba lagi.':'';
+  return true;
+ }catch(e){
+  if(seq!==liveSeq)return false;
+  liveError=liveState?'Gagal memperbarui Firestore. Menampilkan data terakhir yang berhasil dimuat dalam sesi ini.':'Gagal memuat galeri dari Firestore. Tidak ada data contoh yang ditampilkan. Periksa jaringan atau izin, lalu coba lagi.';
+  return false;
+ }finally{
+  if(seq===liveSeq){livePending=false;if(!sandboxActive){syncLiveState();refreshView()}}
+ }
+}
+
 
 const published=()=>state.albums.filter(a=>a.status==='Terbit'&&validFolders(a).length);
 const visibleShort=()=>state.short.filter(a=>a.on&&urlOK(a.url));
@@ -58,16 +92,20 @@ function syncGallery(){
  }
  document.querySelector('#publicpage .flag').textContent=state.school;document.querySelector('#publicpage .brand small').textContent=state.school;
  document.querySelector('#publicpage h1').innerHTML=esc(state.heading)+'<span>.</span>';
- $('footSource').textContent=sourceLabel()+(state.legacy||readOnly?' · akses folder mengikuti izin Drive.':' · tautan folder simulasi, bukan folder sekolah asli.');liveShortcuts();
+ $('footSource').textContent=sourceLabel()+(state.legacy||readOnly?' · akses folder mengikuti izin Drive.':' · tautan folder simulasi, bukan folder sekolah asli.');
+ $('publicSourceNotice').hidden=!(liveMode&&sandboxActive&&entered);$('publicSourceNotice').textContent='Pratinjau SANDBOX LOKAL · perubahan ini hanya dapat dilihat dalam sesi admin dan tidak tampil di galeri publik.';
+ liveShortcuts();
 }
 
 let onlySaved=false,category='Semua',saved=new Set(),timer;
-try{saved=new Set(JSON.parse(localStorage.getItem('linkboda-v2-bookmarks')||'[]'))}catch{}
+const bookmarkKey=()=>liveMode&&!sandboxActive?'linkboda-v2-live-bookmarks':'linkboda-v2-bookmarks';
+function loadBookmarks(){saved=new Set();try{const xs=JSON.parse(localStorage.getItem(bookmarkKey())||'[]');if(Array.isArray(xs))saved=new Set(xs)}catch{}}
+loadBookmarks();
 const toast=txt=>{clearTimeout(timer);$('toast').textContent=txt;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,2150)};
 function bookmark(a,button){
  const isNew=!saved.has(a.id);if(isNew)saved.add(a.id);else saved.delete(a.id);
  let txt=isNew?'Album tersimpan di perangkat ini':'Album dikeluarkan dari daftar tersimpan';
- try{localStorage.setItem('linkboda-v2-bookmarks',JSON.stringify([...saved]))}catch{if(isNew)txt='Tersimpan untuk sesi ini'}
+ try{localStorage.setItem(bookmarkKey(),JSON.stringify([...saved]))}catch{if(isNew)txt='Tersimpan untuk sesi ini'}
  toast(txt);button.setAttribute('aria-pressed',String(isNew));setLabel();if(onlySaved)render()
 }
 function setLabel(){$('fLabel').textContent='Tersimpan'+(saved.size?' ('+saved.size+')':'')}
@@ -127,6 +165,7 @@ for(const layout of ['grid','list'])$(layout).onclick=()=>{$('items').classList.
 $('close').onclick=()=>$('album').close();$('album').onclick=e=>{if(e.target===$('album'))$('album').close()};
 document.addEventListener('keydown',e=>{if($('publicpage').hidden)return;if(e.key==='/'&&!e.ctrlKey&&!e.metaKey&&!$('album').open&&document.activeElement!==$('search')){e.preventDefault();$('search').focus()}if(e.key==='Escape'&&document.activeElement===$('search'))$('clear').click()});
 function copyAddress(value){
+ if(!$('album').open){const g=$('galleryCopy');g.value=value;g.hidden=false;g.select();try{if(document.execCommand('copy')){g.hidden=true;toast('Tautan disalin.');return}}catch{}toast('Tekan lama alamat galeri untuk menyalin.');return}
  const t=$('copyMan');t.value=value;t.hidden=false;t.select();
  try{if(document.execCommand('copy')){$('feedback').textContent='Tautan disalin.';t.hidden=true;return}}catch{}
  $('feedback').textContent='Tekan lama alamat untuk menyalin.';
@@ -138,15 +177,15 @@ async function shareLink(url,title){
 }
 function showQR(url,name){
  if(!urlOK(url))return;const target=$('qrCode');target.replaceChildren();$('qrTitle').textContent=name;
- try{new QRCode(target,{text:url,width:180,height:180,correctLevel:QRCode.CorrectLevel.M});$('qrText').textContent='Pindai untuk membuka tautan sesuai izin Drive.'}catch{$('qrText').textContent='Kode QR tidak tersedia untuk tautan ini.'}
+ try{new QRCode(target,{text:url,width:180,height:180,correctLevel:QRCode.CorrectLevel.M});$('qrText').textContent=url===canonicalGallery?'Pindai untuk membuka galeri publik.':'Pindai untuk membuka tautan sesuai izin Drive.'}catch{$('qrText').textContent='Kode QR tidak tersedia untuk tautan ini.'}
  $('qrDialog').showModal();
 }
 $('closeQR').onclick=()=>$('qrDialog').close();
-function galleryAddress(){if(location.protocol==='https:')return location.origin+location.pathname;toast('Berbagi galeri tersedia saat situs dibuka melalui HTTPS. Tautan folder tetap dapat dibagikan.');return null}
+function galleryAddress(){if(liveMode)return canonicalGallery;toast('Pratinjau lokal tidak memiliki alamat publik. Tautan folder tetap dapat dibagikan.');return null}
 $('shareGallery').onclick=()=>{const url=galleryAddress();if(url)shareLink(url,state.school)};
 $('qrGallery').onclick=()=>{const url=galleryAddress();if(url)showQR(url,state.school)};
 
-$('retryLoad').onclick=()=>{loadLocal();syncGallery();render()};
+$('retryLoad').onclick=()=>{if(liveMode&&!sandboxActive)loadLive();else{loadLocal();syncGallery();render()}};
 const names={ringkas:'Ringkasan',album:'Kelola album',pintasan:'Pintasan',stat:'Statistik',log:'Riwayat',set:'Pengaturan'};
 const $all=selector=>[...document.querySelectorAll(selector)];
 const mount=$('adminMount'), editor=$('editor'), ask=$('ask');
@@ -154,7 +193,7 @@ let entered=false,screen='ringkas',query='',status='Semua',group='Semua',sortAlb
 const folderCount=albums=>albums.reduce((n,a)=>n+validFolders(a).length,0);
 function saveDemo(label){
  if(!entered)return false;
- if(readOnly){state=structuredClone(committed);draw();toast('Data Firestore hanya dibaca. Simpan sebagai salinan lokal dahulu.');return false}
+ if(readOnly||(liveMode&&!sandboxActive)){state=structuredClone(committed);draw();toast('Data Firestore hanya dibaca. Simpan sebagai salinan lokal dahulu.');return false}
  const next=structuredClone(state);next.history=[{label,when:new Date().toLocaleString('id-ID',{dateStyle:'medium',timeStyle:'short'})},...(next.history||[])].slice(0,80);
  try{state=store.saveLocal(next)||next;committed=structuredClone(state);localError='';syncGallery();draw();toast('Perubahan tersimpan di salinan lokal.');return true}
  catch(e){state=structuredClone(committed);if(!editor.open)draw();const msg='Gagal menyimpan. Perubahan belum diterapkan.';toast(msg);if(editor.open&&$('validation'))problem(msg);return false}
@@ -174,10 +213,10 @@ function setAdminButton(){
  $('adminBtnLabel').textContent=entered?'Kembali ke Admin':'Admin';
 }
 function resetLogin(){const f=$('loginForm');f.reset();$('adminPass').type='password';$('showPass').textContent='Tampilkan';$('showPass').setAttribute('aria-pressed','false');$('loginError').textContent=''}
-function launchAdmin(){entered=true;resetLogin();setAdminButton();$('loginDemo').hidden=true;$('studio').hidden=false;$('publicpage').hidden=true;visit('ringkas')}
+function launchAdmin(){entered=true;if(liveMode){syncLiveState();loadBookmarks()}resetLogin();setAdminButton();$('loginDemo').hidden=true;$('studio').hidden=false;$('publicpage').hidden=true;visit('ringkas')}
 function loginPage(){if(entered)return returnAdmin();resetLogin();toggleNav(false);$('studio').hidden=true;$('publicpage').hidden=true;$('loginDemo').hidden=false;scrollTo(0,0);$('adminUser').focus()}
-function preview(){toggleNav(false);$('studio').hidden=true;$('loginDemo').hidden=true;$('publicpage').hidden=false;setAdminButton();syncGallery();onlySaved=false;category='Semua';$('search').value='';$('sort').value='new';render();scrollTo(0,0)}
-function logout(){entered=false;resetLogin();for(const d of document.querySelectorAll('dialog[open]'))d.close();if(readOnly){loadLocal();migrationReport=state.migrationReport||null}preview()}
+function preview(){$('galleryCopy').hidden=true;toggleNav(false);$('studio').hidden=true;$('loginDemo').hidden=true;$('publicpage').hidden=false;setAdminButton();syncGallery();onlySaved=false;category='Semua';$('search').value='';$('sort').value='new';render();scrollTo(0,0)}
+function logout(){entered=false;resetLogin();for(const d of document.querySelectorAll('dialog[open]'))d.close();if(liveMode){syncLiveState();loadBookmarks()}else if(readOnly){loadLocal();migrationReport=state.migrationReport||null}preview()}
 function returnAdmin(){if(!entered)return loginPage();$('publicpage').hidden=true;$('studio').hidden=false;draw();scrollTo(0,0)}
 $('loginForm').onsubmit=e=>{e.preventDefault();if(checkAdmin($('adminUser').value,$('adminPass').value)){launchAdmin()}else{$('loginError').textContent='Username atau kata sandi salah.';$('adminPass').focus()}};
 $('showPass').onclick=()=>{const show=$('adminPass').type==='password';$('adminPass').type=show?'text':'password';$('showPass').textContent=show?'Sembunyikan':'Tampilkan';$('showPass').setAttribute('aria-pressed',String(show))};
@@ -275,26 +314,39 @@ function settings(){
  const report=migrationReport||state.migrationReport||state.report;
  const summary=report?'<pre class="reportText">'+esc(JSON.stringify(aggregateReport(report),null,2))+'</pre>':'<p>Belum ada simulasi migrasi. Muat Firestore (baca saja) untuk melihat pemetaan.</p>';
  const review=Array.isArray(state.review)?state.review.length:0;
- return head('Pengaturan','Sesuaikan tampilan galeri lokal.')+'<div class="submenu settingsPane"><div class="box"><h2>Identitas galeri</h2><form class="fields" id="identity">'+field('school','Nama sekolah',state.school,100,'text','required')+field('heading','Judul galeri',state.heading,80,'text','required')+'<button class="blue">'+svg('Check')+' Simpan pengaturan</button></form></div><div class="box"><h2>Sumber data · '+esc(sourceLabel())+'</h2><div class="fields"><div class="explain">'+svg('Info')+'Pratinjau terisolasi. Tidak ada tulis, penghapusan, migrasi, perubahan izin Drive, atau pencatatan statistik ke Firestore. Login JavaScript hanya membatasi tampilan; izin tetap ditentukan Firestore.</div><button class="lite" id="readLegacy">'+svg('FolderOpen')+' Muat Firestore (baca saja)</button>'+(readOnly?'<button class="blue" id="saveLegacyLocal">Simpan sebagai salinan lokal</button>':'')+'<p id="sourceStatus" role="status"></p><button class="lite" id="backupState">Ekspor cadangan</button><button class="lite" id="restoreBackup">Pulihkan cadangan lokal</button><input type="file" id="backupFile" accept=".json,application/json" hidden><h2>Simulasi migrasi</h2>'+summary+'<p>'+review+' entri menunggu peninjauan; jejak asal tetap tercatat di cadangan.</p><button class="lite" id="logOutSettings">'+svg('LogOut')+' Keluar</button></div></div></div>';
+ return head('Pengaturan','Sesuaikan tampilan galeri lokal.')+'<div class="submenu settingsPane"><div class="box"><h2>Identitas galeri</h2><form class="fields" id="identity">'+field('school','Nama sekolah',state.school,100,'text','required')+field('heading','Judul galeri',state.heading,80,'text','required')+'<button class="blue">'+svg('Check')+' Simpan pengaturan</button></form></div><div class="box"><h2>Sumber data · '+esc(sourceLabel())+'</h2><div class="fields"><div class="explain">'+svg('Info')+'Firestore hanya dibaca. Tidak ada tulis, penghapusan, migrasi, perubahan izin Drive, atau pencatatan statistik ke Firestore. Salinan sandbox hanya terlihat di sesi admin. Login JavaScript hanya membatasi tampilan; izin tetap ditentukan Firestore.</div><button class="lite" id="readLegacy">'+svg('FolderOpen')+' '+(liveMode?(sandboxActive?'Kembali ke Firestore (baca saja)':'Muat ulang Firestore (baca saja)'):'Muat Firestore (baca saja)')+'</button>'+(liveMode&&readOnly?'<button class="lite" id="openLocalSandbox">Buka sandbox lokal tersimpan</button>':'')+(readOnly&&(liveMode?!!liveState:true)?'<button class="blue" id="saveLegacyLocal">Simpan sebagai salinan lokal</button>':'')+'<p id="sourceStatus" role="status"></p><button class="lite" id="backupState">Ekspor cadangan</button><button class="lite" id="restoreBackup">Pulihkan cadangan lokal</button><input type="file" id="backupFile" accept=".json,application/json" hidden><h2>Simulasi migrasi</h2>'+summary+'<p>'+review+' entri menunggu peninjauan; jejak asal tetap tercatat di cadangan.</p><button class="lite" id="logOutSettings">'+svg('LogOut')+' Keluar</button></div></div></div>';
 }
 function downloadBackup(){
  try{const text=store.makeBackup(state),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='LinkBoda-Cadangan-Lokal.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Cadangan diunduh. Simpan dengan aman.')}catch(e){toast('Cadangan gagal dibuat.')}
 }
 function localCopy(next,label){
- const prior={state:structuredClone(state),committed:structuredClone(committed),readOnly};state=next;readOnly=false;
- if(saveDemo(label)){return true}state=prior.state;committed=prior.committed;readOnly=prior.readOnly;return false;
+ const prior={state:structuredClone(state),committed:structuredClone(committed),readOnly,sandboxActive,localError,busy,migrationReport};
+ state=structuredClone(next);committed=structuredClone(next);readOnly=false;if(liveMode){sandboxActive=true;busy=false;localError='';loadBookmarks()}
+ if(saveDemo(label)){return true}
+ ({state,committed,readOnly,sandboxActive,localError,busy,migrationReport}=prior);loadBookmarks();syncGallery();draw();return false;
 }
 function wireSettings(){
  $('identity').onsubmit=e=>{e.preventDefault();const v=new FormData(e.target);const school=v.get('school').trim(),heading=v.get('heading').trim();if(!school||!heading)return toast('Isi nama sekolah dan judul galeri.');state.school=school;state.heading=heading;saveDemo('Mengubah identitas galeri')};
  $('logOutSettings').onclick=logout;$('backupState').onclick=downloadBackup;
  $('restoreBackup').onclick=()=>$('backupFile').click();
  $('backupFile').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{const restored=store.restoreBackup(await file.text());if(!entered)return;askDemo('Pulihkan salinan lokal?','Salinan browser ini akan diganti dengan cadangan. Firestore dan Google Drive tidak berubah. Ekspor cadangan saat ini terlebih dahulu bila diperlukan.','Pulihkan',()=>localCopy(restored,'Memulihkan cadangan lokal'))}catch(err){toast('Cadangan tidak valid atau gagal dibaca.')}};
- $('readLegacy').onclick=async()=>{const b=$('readLegacy'),msg=$('sourceStatus');b.disabled=true;msg.textContent='Memuat Firestore…';try{const result=await store.readFirestore();if(!entered||screen!=='set')return;state=result.state;readOnly=true;committed=structuredClone(state);migrationReport=result.report;syncGallery();draw();toast('Data lama dimuat dalam mode baca saja.')}catch(err){if(entered&&$('sourceStatus'))$('sourceStatus').textContent='Gagal memuat Firestore: '+'Periksa perizinan atau jaringan.'+' · coba lagi.'}finally{if(entered&&$('readLegacy'))$('readLegacy').disabled=false}};
- if($('saveLegacyLocal'))$('saveLegacyLocal').onclick=()=>askDemo('Simpan salinan lokal?','Data Firestore akan disalin ke browser ini untuk pengujian. Tidak mengubah produksi. Jangan bagikan cadangan berisi data lama.','Simpan',()=>{const next=structuredClone(state);next.migrationReport=migrationReport;localCopy(next,'Membuat salinan lokal dari pemetaan baca saja')});
+ if($('openLocalSandbox'))$('openLocalSandbox').onclick=()=>{try{
+  if(!localStorage.getItem(store.LOCAL_KEY))return toast('Belum ada sandbox tersimpan. Simpan salinan data terlebih dahulu.');
+  state=store.loadLocal(seed());committed=structuredClone(state);sandboxActive=true;readOnly=false;busy=false;localError='';migrationReport=state.report||state.migrationReport||null;loadBookmarks();syncGallery();draw();toast('Sandbox lokal dibuka. Galeri publik tidak berubah.');
+ }catch{toast('Sandbox lokal gagal dimuat. Pulihkan cadangan bila tersedia.')}};
+ $('readLegacy').onclick=async()=>{const b=$('readLegacy'),msg=$('sourceStatus');b.disabled=true;msg.textContent='Memuat Firestore…';
+  if(liveMode){syncLiveState();loadBookmarks();await loadLive();return}
+  try{const result=await store.readFirestore();if(!entered||screen!=='set')return;state=result.state;readOnly=true;committed=structuredClone(state);migrationReport=result.report;syncGallery();draw();toast('Data lama dimuat dalam mode baca saja.')}catch(err){if(entered&&$('sourceStatus'))$('sourceStatus').textContent='Gagal memuat Firestore: '+'Periksa perizinan atau jaringan.'+' · coba lagi.'}finally{if(entered&&$('readLegacy'))$('readLegacy').disabled=false}};
+ if(liveMode&&livePending){$('readLegacy').disabled=true;if($('saveLegacyLocal'))$('saveLegacyLocal').disabled=true}
+ if($('saveLegacyLocal'))$('saveLegacyLocal').onclick=()=>askDemo('Simpan salinan lokal?','Data Firestore akan disalin ke browser ini untuk pengujian. Ini dapat mengganti sandbox lokal yang sudah ada, tetapi tidak mengubah produksi. Jangan bagikan cadangan berisi data lama.','Simpan',()=>{const next=structuredClone(state);next.migrationReport=migrationReport;localCopy(next,'Membuat salinan lokal dari pemetaan baca saja')});
 }
 
 function draw(){
  if(!entered)return;document.querySelector('.modeChip').textContent=sourceLabel();$('modeText').textContent=readOnly?'Data asli dibaca saja. Untuk mengedit, simpan salinan lokal di Pengaturan.':'Perubahan hanya tersimpan di browser ini.';
+ const notice=$('adminSourceNotice');notice.hidden=!liveMode;
+ notice.textContent=sandboxActive?'SANDBOX LOKAL · perubahan tidak dipublikasikan. Keluar untuk kembali ke galeri Firestore.':busy?'Memuat data Firestore…':localError||'Firestore · baca saja. Buka Pengaturan untuk membuat atau membuka sandbox lokal.';
+ notice.classList.toggle('sandboxNotice',sandboxActive);
+
  $('crumbName').textContent=names[screen];$('albumBadge').textContent=state.albums.length;
  $all('nav [data-page]').forEach(el=>{el.classList.toggle('active',el.dataset.page===screen);if(el.dataset.page===screen)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});
  mount.innerHTML=({ringkas:overview,album:albumPage,stat:statistics,pintasan:shortcutsPage,log:historyPage,set:settings})[screen]();
@@ -358,7 +410,7 @@ function editAlbum(id){
  $('moreFolder').onclick=()=>{const x=folderEditor({id:uid(),d:$all('#editFolders [name="d"]').at(-1)?.value||today(),sub:'',link:''});x.querySelector('input').focus()};
  $all('[data-cover]').forEach(el=>el.onclick=()=>{a.idx=Number(el.dataset.cover);$('coverSample').innerHTML=design(a);$all('[data-cover]').forEach(y=>y.setAttribute('aria-pressed',y===el))});
  if(prior)$('removeDemoAlbum').onclick=()=>askDemo('Hapus referensi album?','Album “'+prior.title+'” dihapus dari salinan lokal saja. Untuk menyembunyikan secara reversibel, pilih status Arsip. Folder asli di Drive tetap ada.','Hapus',()=>{
-  state.albums=state.albums.filter(s=>s.id!==id);if(saveDemo('Menghapus referensi album “'+prior.title+'” dari salinan lokal')){saved.delete(id);try{localStorage.setItem('linkboda-v2-bookmarks',JSON.stringify([...saved]))}catch{}editor.close()}
+  state.albums=state.albums.filter(s=>s.id!==id);if(saveDemo('Menghapus referensi album “'+prior.title+'” dari salinan lokal')){saved.delete(id);try{localStorage.setItem(bookmarkKey(),JSON.stringify([...saved]))}catch{}editor.close()}
  })
 }
 $('studio').addEventListener('click',e=>{
@@ -368,5 +420,5 @@ $('studio').addEventListener('click',e=>{
  if(short)return editShortcut(short);
  if(toggle){if(readOnly)return toast('Gunakan salinan lokal untuk mengedit.');const a=state.short.find(x=>x.id===toggle);if(!a)return;a.on=!a.on;saveDemo((a.on?'Menampilkan':'Menyembunyikan')+' pintasan '+a.title)}
 });
-syncGallery();preview();
+syncGallery();preview();if(liveMode)loadLive();
 
